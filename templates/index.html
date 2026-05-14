@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>学生心理咨询语音对话</title>
+    <style>
+      body { font-family: "Microsoft YaHei", Arial, sans-serif; margin: 24px; max-width: 900px; }
+      .row { margin-bottom: 12px; }
+      #chat { border: 1px solid #ddd; border-radius: 8px; padding: 12px; min-height: 280px; }
+      .msg { margin: 8px 0; line-height: 1.6; }
+      .user { color: #0b5; }
+      .bot { color: #222; }
+      button, select { padding: 8px; margin-right: 8px; }
+    </style>
+  </head>
+  <body>
+    <h1>🎧 学生心理咨询语音对话</h1>
+    <div class="row">
+      <label>模型：</label><select id="provider"><option value="deepseek">DeepSeek</option><option value="zhipu">智谱GLM</option></select>
+      <label>TTS音色：</label><select id="voiceSelect"></select>
+    </div>
+    <div class="row"><button id="startBtn">开始</button><button id="stopBtn">退出</button><span id="status">待机</span></div>
+    <div id="chat"></div>
+
+    <script>
+      const providerEl = document.getElementById("provider");
+      const voiceSelect = document.getElementById("voiceSelect");
+      const startBtn = document.getElementById("startBtn");
+      const stopBtn = document.getElementById("stopBtn");
+      const chat = document.getElementById("chat");
+      const statusEl = document.getElementById("status");
+      const baseUrl = window.location.origin;
+
+      let running = false;
+      let busy = false;
+      let currentAudio = null;
+
+      function add(role, text) {
+        const d = document.createElement("div");
+        d.className = `msg ${role}`;
+        d.textContent = `${role === "user" ? "你" : "咨询师"}：${text}`;
+        chat.appendChild(d);
+        chat.scrollTop = chat.scrollHeight;
+      }
+
+      async function loadVoices() {
+        const res = await fetch(`${baseUrl}/tts/voices`);
+        const data = await res.json();
+        voiceSelect.innerHTML = "";
+        data.voices.forEach(v => {
+          const o = document.createElement("option");
+          o.value = v; o.textContent = v; voiceSelect.appendChild(o);
+        });
+      }
+
+      async function askModel(text) {
+        const res = await fetch(`${baseUrl}/chat`, {
+          method: "POST", headers: {"Content-Type":"application/json"},
+          body: JSON.stringify({ provider: providerEl.value, message: text })
+        });
+        if (!res.ok) throw new Error((await res.json()).detail || "chat failed");
+        return (await res.json()).reply;
+      }
+
+      async function speakByServerTTS(text) {
+        const res = await fetch(`${baseUrl}/tts`, {
+          method: "POST", headers: {"Content-Type":"application/json"},
+          body: JSON.stringify({ text, voice: voiceSelect.value || "zh-CN-XiaoxiaoNeural" })
+        });
+        if (!res.ok) throw new Error((await res.json()).detail || "tts failed");
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        currentAudio = new Audio(url);
+        await currentAudio.play();
+        await new Promise(resolve => currentAudio.onended = resolve);
+        URL.revokeObjectURL(url);
+      }
+
+      const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+      const rec = SpeechRecognition ? new SpeechRecognition() : null;
+      if (!rec) { statusEl.textContent = "浏览器不支持语音识别"; }
+      else {
+        rec.lang = "zh-CN";
+        rec.continuous = false;
+        rec.interimResults = false;
+        rec.maxAlternatives = 3;
+
+        rec.onstart = () => { if (running) statusEl.textContent = "聆听中..."; };
+        rec.onerror = (e) => { statusEl.textContent = "识别错误：" + e.error; };
+        rec.onend = () => {
+          if (running && !busy) {
+            setTimeout(() => rec.start(), 300);
+          }
+        };
+
+        rec.onresult = async (e) => {
+          if (!running || busy) return;
+          const result = e.results[0] || e.results[e.results.length - 1];
+          const text = result?.[0]?.transcript?.trim();
+          if (!text) return;
+          busy = true;
+          add("user", text);
+          statusEl.textContent = "思考中...";
+          try {
+            const reply = await askModel(text);
+            add("bot", reply);
+            statusEl.textContent = "语音播报中...";
+            await speakByServerTTS(reply);
+            statusEl.textContent = "聆听中...";
+          } catch (err) {
+            add("bot", "错误：" + err.message);
+            statusEl.textContent = "出错";
+          } finally {
+            busy = false;
+          }
+        };
+      }
+
+      startBtn.onclick = async () => {
+        await loadVoices();
+        running = true;
+        statusEl.textContent = "聆听中...";
+if (rec) { try { rec.start(); } catch(e) {} }
+      };
+
+      stopBtn.onclick = () => {
+        running = false;
+        busy = false;
+        currentAudio && currentAudio.pause();
+if (rec) { try { rec.stop(); } catch(e) {} }
+        statusEl.textContent = "已退出";
+      };
+    </script>
+  </body>
+</html>
